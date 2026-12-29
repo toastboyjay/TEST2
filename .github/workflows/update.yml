@@ -1,0 +1,26 @@
+name: update-dataOut
+on:
+  schedule:
+    - cron: '5 9 * * 1-5'   # 台北時間週一至週五 17:05
+  workflow_dispatch:        # 允許手動執行
+permissions:
+  contents: write
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    env:
+      TZ: Asia/Taipei
+    steps:
+      - name: Configure Git object format
+        run: git config --global init.defaultObjectFormat sha256
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install yfinance pandas requests twstock lxml
+      - run: python stock_web.py --fetch
+      - run: |
+          git config user.name github-actions
+          git config user.email github-actions@users.noreply.github.com
+          git add dataOut.txt
+          git diff --cached --quiet || (git commit -m "update dataOut" && git push)
