@@ -4,7 +4,7 @@ on:
     - cron: '5 9 * * 1-5'   # 台北時間週一至週五 17:05
   workflow_dispatch:        # 允許手動執行
 permissions:
-  contents: write
+  contents: read
 jobs:
   fetch:
     runs-on: ubuntu-latest
@@ -19,8 +19,9 @@ jobs:
           python-version: '3.12'
       - run: pip install yfinance pandas requests twstock lxml
       - run: python stock_web.py --fetch
-      - run: |
-          git config user.name github-actions
-          git config user.email github-actions@users.noreply.github.com
-          git add dataOut.txt
-          git diff --cached --quiet || (git commit -m "update dataOut" && git push)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dataOut
+          path: dataOut.txt
+          if-no-files-found: error
+          retention-days: 1

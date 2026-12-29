@@ -16,7 +16,7 @@ input,button{box-sizing:border-box;width:100%;font:inherit;padding:10px;margin:5
   <input id="repo" placeholder="帳號/儲存庫名稱" autocapitalize="off">
   <input id="token" type="password" placeholder="GitHub token">
   <button id="save">儲存並執行</button>
-  <p>Fine-grained token 請選擇資源擁有者與此儲存庫，並授予 Repository permissions：<b>Actions: Read and write</b>、<b>Contents: Read-only</b>。不需要把 token 傳給任何人。</p>
+  <p>Fine-grained token 請選擇資源擁有者與此儲存庫，並授予 Repository permissions：<b>Actions: Read and write</b>。輸出會暫存為 GitHub Actions artifact，並在下載觸發 10 分鐘後刪除。不需要把 token 傳給任何人。</p>
 </div>
 <button id="go">重新執行</button>
 <p><a id="dl" hidden download="dataOut.txt">沒有自動下載？點此下載</a></p>
@@ -27,12 +27,47 @@ const $=s=>document.querySelector(s);
 const say=(c,t)=>{const m=$('#msg');m.className=c;m.textContent=t};
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 let busy=false;
+async function artifactText(buffer){
+  const bytes=new Uint8Array(buffer),view=new DataView(buffer);
+  let end=-1;
+  for(let i=bytes.length-22;i>=Math.max(0,bytes.length-65557);i--){
+    if(view.getUint32(i,true)===0x06054b50){end=i;break}
+  }
+  if(end<0) throw new Error('無法讀取下載暫存檔');
+  const count=view.getUint16(end+10,true);
+  let offset=view.getUint32(end+16,true);
+  for(let i=0;i<count;i++){
+    if(view.getUint32(offset,true)!==0x02014b50) throw new Error('下載暫存檔格式錯誤');
+    const method=view.getUint16(offset+10,true);
+    const size=view.getUint32(offset+20,true);
+    const nameLength=view.getUint16(offset+28,true);
+    const extraLength=view.getUint16(offset+30,true);
+    const commentLength=view.getUint16(offset+32,true);
+    const localOffset=view.getUint32(offset+42,true);
+    const name=new TextDecoder().decode(bytes.subarray(offset+46,offset+46+nameLength));
+    if(name==='dataOut.txt'||name.endsWith('/dataOut.txt')){
+      if(view.getUint32(localOffset,true)!==0x04034b50) throw new Error('下載暫存檔格式錯誤');
+      const localNameLength=view.getUint16(localOffset+26,true);
+      const localExtraLength=view.getUint16(localOffset+28,true);
+      const start=localOffset+30+localNameLength+localExtraLength;
+      const compressed=bytes.subarray(start,start+size);
+      if(method===0) return new TextDecoder().decode(compressed);
+      if(method===8&&typeof DecompressionStream==='function'){
+        const stream=new Blob([compressed]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+        return new Response(stream).text();
+      }
+      throw new Error('此瀏覽器不支援解壓縮下載暫存檔');
+    }
+    offset+=46+nameLength+extraLength+commentLength;
+  }
+  throw new Error('下載暫存檔中找不到 dataOut.txt');
+}
 async function api(path,opt={},accept='application/vnd.github+json',permission=''){
   const res=await fetch('https://api.github.com/repos/'+localStorage.repo+path,
     {cache:'no-store',...opt,headers:{Authorization:'Bearer '+localStorage.token,Accept:accept}});
   if(!res.ok){
     const detail=await res.json().catch(()=>({}));
-    let hint='請檢查儲存庫名稱、Fine-grained token 是否包含此儲存庫，以及 Actions: Read and write、Contents: Read-only 權限';
+    let hint='請檢查儲存庫名稱、Fine-grained token 是否包含此儲存庫，以及 Actions: Read and write 權限';
     if(res.status===401) hint='token 無效、已過期或已撤銷，請重新建立 token';
     else if(res.status===404) hint='找不到儲存庫或 workflow；請確認儲存庫名稱與 token 的 Repository access';
     throw new Error('GitHub API '+res.status+(permission?'（需要 '+permission+'）':'')+': '+(detail.message||hint));
@@ -46,27 +81,45 @@ async function run(){
   try{
     say('y','啟動中');
     const {default_branch:ref}=await (await api('',{},undefined,'Metadata: read')).json();
-    const list='/actions/workflows/update.yml/runs?event=workflow_dispatch&per_page=1';
-    const latest=async()=>(await (await api(list,{},undefined,'Actions: read')).json()).workflow_runs[0];
-    const before=(await latest())?.id;
+    const latest=async workflow=>(await (await api('/actions/workflows/'+workflow+'.yml/runs?event=workflow_dispatch&per_page=1',{},undefined,'Actions: read')).json()).workflow_runs[0];
+    const before=(await latest('update'))?.id;
     await api('/actions/workflows/update.yml/dispatches',{method:'POST',body:JSON.stringify({ref})},undefined,'Actions: write');
     const start=Date.now();
+    let updateRun;
     for(;;){
       await sleep(5000);
-      const sec=Math.round((Date.now()-start)/1000),r=await latest();
+      const sec=Math.round((Date.now()-start)/1000),r=await latest('update');
       if(r&&r.id!==before&&r.status==='completed'){
         if(r.conclusion!=='success') throw new Error('執行失敗，請到 GitHub 的 Actions 分頁查看紀錄');
+        updateRun=r;
         break;
       }
       if(sec>600) throw new Error('超過 10 分鐘仍未完成');
       say('y','GitHub 執行中，已 '+sec+' 秒');
     }
-    const text=await (await api('/contents/dataOut.txt?ref='+encodeURIComponent(ref),{},'application/vnd.github.raw+json','Contents: read')).text();
+    const artifacts=(await (await api('/actions/runs/'+updateRun.id+'/artifacts?name=dataOut',{},undefined,'Actions: read')).json()).artifacts;
+    const artifact=artifacts.find(item=>item.name==='dataOut'&&!item.expired);
+    if(!artifact) throw new Error('找不到本次執行的下載暫存檔');
+    const archive=await (await api('/actions/artifacts/'+artifact.id+'/zip',{},undefined,'Actions: read')).arrayBuffer();
+    const text=await artifactText(archive);
     try{localStorage.setItem('dataOut',text)}catch(e){}  // 同網站的 index.html 可直接讀到
     const a=$('#dl');
     a.href=URL.createObjectURL(new Blob(['\uFEFF'+text.replace(/^\uFEFF/,'')],{type:'text/plain'}));
     a.hidden=false;a.click();
-    say('g','更新完成，dataOut.txt 已下載');
+    const cleanupBefore=(await latest('cleanup'))?.id;
+    await api('/actions/workflows/cleanup.yml/dispatches',{method:'POST',body:JSON.stringify({ref,inputs:{artifact_id:String(artifact.id)}})},undefined,'Actions: write');
+    const cleanupStart=Date.now();
+    for(;;){
+      await sleep(3000);
+      const sec=Math.round((Date.now()-cleanupStart)/1000),r=await latest('cleanup');
+      if(r&&r.id!==cleanupBefore&&r.status==='completed'){
+        if(r.conclusion!=='success') throw new Error('已觸發下載，但清除暫存檔失敗，請到 GitHub 的 Actions 分頁查看紀錄');
+        break;
+      }
+      if(sec>900) throw new Error('已觸發下載，但清除暫存檔超過 15 分鐘仍未完成');
+      say('y','已觸發下載，GitHub 將在 10 分鐘後清除暫存檔');
+    }
+    say('g','更新完成，已觸發下載並由 GitHub Actions 清除暫存檔');
   }catch(e){say('r',e.message)}
   busy=false;
 }

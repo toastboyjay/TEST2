@@ -6,11 +6,13 @@
 **Confidence:** 9/10
 **Affected files:** `.github/workflows/cleanup.yml` (lines 13–20), `run.html` (lines 19, 69–80)
 
-The cleanup workflow deletes `dataOut.txt` by creating a new commit. This does
-not remove the file contents from earlier commits. If the repository or its
-GitHub Pages site is public, previously generated output may remain accessible
-after the cleanup runs. Repository visibility and the live Pages deployment
-were not verified during this review.
+At review time, the cleanup workflow deleted `dataOut.txt` by creating a new
+commit. This did not remove the file contents from earlier commits. The
+workflow is being changed to serve output as a short-lived Actions artifact,
+but the existing `update dataOut` commit remains in Git history until that
+history is rewritten and pushed. If the repository or its GitHub Pages site is
+public, that previous output may remain accessible. Repository visibility and
+the live Pages deployment were not verified during this review.
 
 **Recommendation:** Do not commit generated download output to the repository
 or publish it through Pages. Deliver it through a private, short-lived
