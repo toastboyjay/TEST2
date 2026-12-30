@@ -1,0 +1,35 @@
+name: update-dataOut
+run-name: update ${{ inputs.code || 'all' }} ${{ inputs.req }}
+on:
+  schedule:
+    - cron: '5 9 * * 1-5'   # 台北時間週一至週五 17:05
+  workflow_dispatch:        # 允許手動執行
+    inputs:
+      code: {description: 單筆代號（留空＝全部）, required: false, default: ''}
+      req: {description: 網頁用識別碼, required: false, default: ''}
+permissions:
+  contents: read
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    env:
+      TZ: Asia/Taipei
+    steps:
+      - name: Configure Git object format
+        run: git config --global init.defaultObjectFormat sha256
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install yfinance pandas requests twstock lxml
+      - name: 擷取
+        env:
+          CODE: ${{ inputs.code }}   # 排程執行時為空值，即整份更新
+        run: |
+          if [ -n "$CODE" ]; then python stock_web.py --fetch --code "$CODE"; else python stock_web.py --fetch; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.code && 'dataOut_Update' || 'dataOut' }}
+          path: ${{ inputs.code && 'dataOut_Update.txt' || 'dataOut.txt' }}
+          if-no-files-found: error
+          retention-days: 1
